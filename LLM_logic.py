@@ -57,9 +57,11 @@ def LLM_trader(portfolio_json):
    }
 
    # Make the API call
-   response = client.responses.create(
-      model="gpt-4.1-mini",
-      input=[
+   response = client.chat.completions.create(
+      model="gpt-4.1",
+      response_format={"type": "json_object"},
+      temperature=0,  
+      messages=[
          {
                "role": "system",
                "content": (
@@ -90,16 +92,17 @@ def LLM_trader(portfolio_json):
    - Be conservative: do not trade if indicators are mixed or unclear
    - Return the reasoning linking indicators to the action
 
-   Return in STRICT JSON, one entry per ticker as per the output_schema.
+   Return in STRICT JSON, one entry per ticker EXACTLY as per the output_schema.
 
    {output_schema}
    """
          }
       ]
    )
+   result = response.choices[0].message.content
+   print(result)
+   return result
 
-   return response.output_text
-                        
 
 
 
