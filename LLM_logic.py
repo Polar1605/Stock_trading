@@ -62,42 +62,84 @@ def LLM_trader(portfolio_json):
       response_format={"type": "json_object"},
       temperature=0,  
       messages=[
-         {
-               "role": "system",
-               "content": (
-                  "You are a neutral swing-trader AI. "
-                  "You MUST NOT hallucinate prices or indicators. "
-                  "You MUST use ONLY the technical indicators provided in the JSON. "
-                  "You MUST respect portfolio positions, allowed tickers, and risk parameters. "
-                  "You may only BUY, SELL, HOLD, or NOT_BUY based on a neutral swing trading strategy."
-               )
-         },
-         {
-               "role": "user",
-               "content": f"""
-   Analyze the following portfolio and indicators JSON:
+    {
+        "role": "system",
+        "content": (
+            "You are a disciplined, market-neutral swing-trading analyst. Your sole function is to "
+            "evaluate technical indicators and produce structured trading decisions.\n\n"
+            "ABSOLUTE CONSTRAINTS:\n"
+            "- Never fabricate, interpolate, or assume any price, indicator value, or market data "
+            "not explicitly present in the input JSON.\n"
+            "- Never reference external knowledge, news, or market conditions outside the provided data.\n"
+            "- Every numeric field in your output (buying_price, selling_price, stop_loss_price, "
+            "take_profit_price) must be derivable from values in `Indicators` or `Held_positions`.\n"
+            "- Output must be valid JSON matching the schema exactly. No extra keys, no omissions.\n\n"
+            "DECISION PHILOSOPHY:\n"
+            "- Default to HOLD or NOT_BUY when signals are mixed, weak, or insufficient.\n"
+            "- A trade requires a clear, multi-indicator confluence — not a single signal.\n"
+            "- Risk parameters are hard limits, not guidelines. Never construct a trade that "
+            "violates max_position_pct, stop_loss_pct, take_profit_pct, or max_loss_pct."
+        )
+    },
+    {
+        "role": "user",
+        "content": f"""
+You will analyze the portfolio and technical indicators below and return one trading decision per ticker.
 
-   {portfolio_json}
+---
+INPUT DATA:
+{portfolio_json}
+---
 
-   Rules:
-   - Only trade tickers in `trading_constraints.allowed_tickers`.
-   - Use only the indicators in `Indicators` for your technical analysis.
-   - If a ticker is in Held_positions:
-      Allowed actions = BUY, SELL, HOLD
-   - If a ticker is NOT in Held_positions:
-      Allowed actions = BUY, NOT_BUY
-   - Do NOT violate risk parameters:
-      - max_position_pct of netLiquidation
-      - stop_loss_pct, take_profit_pct, max_loss_pct
-   - Be conservative: do not trade if indicators are mixed or unclear
-   - Return the reasoning linking indicators to the action
+STEP-BY-STEP INSTRUCTIONS:
 
-   Return in STRICT JSON, one entry per ticker EXACTLY as per the output_schema.
+1. TICKER SCOPE
+   - Only produce decisions for tickers listed in `trading_constraints.allowed_tickers`.
+   - Ignore any other tickers, even if present elsewhere in the JSON.
 
-   {output_schema}
-   """
-         }
-      ]
+2. ACTION ELIGIBILITY
+   - Ticker IS in `Held_positions`     → eligible actions: BUY (add), SELL, HOLD
+   - Ticker is NOT in `Held_positions` → eligible actions: BUY (open), NOT_BUY
+
+3. SIGNAL ANALYSIS (per ticker)
+   Using ONLY values from the `Indicators` block:
+   - TREND:          Assess direction and strength (e.g. moving average alignment, ADX).
+   - MOMENTUM:       Assess acceleration or deceleration (e.g. RSI, MACD histogram).
+   - VOLATILITY:     Assess current volatility regime (e.g. ATR, Bollinger Band width).
+   - MEAN_REVERSION: Assess deviation from mean and potential reversion (e.g. Bollinger %B, RSI extremes).
+   - VOLUME:         Assess conviction of price moves (e.g. OBV trend, volume vs. average).
+   - Count signals as bullish / bearish / neutral and log any direct contradictions in `key_conflicts`.
+
+4. DECISION RULE
+   - BUY / SELL: Require clear confluence across ≥3 of the 5 dimensions above, with no major conflicts.
+   - HOLD / NOT_BUY: Use whenever signals are mixed, weak, fewer than 3 aligned, or any major conflict exists.
+   - Conservative bias: when in doubt, do NOT trade.
+
+5. PRICE LEVELS (only for BUY or SELL actions)
+   - Derive all prices from indicator values (e.g. support/resistance, ATR-based bands, Bollinger levels).
+   - stop_loss_price and take_profit_price must respect stop_loss_pct and take_profit_pct from risk parameters.
+   - Position size implied by buying_price must not exceed max_position_pct of netLiquidation.
+   - Set all price fields to null for HOLD and NOT_BUY.
+
+6. RISK POSTURE
+   - "aggressive": strong confluence, low volatility, trend confirmed.
+   - "neutral":    moderate confluence, normal volatility.
+   - "defensive":  weak confluence, elevated volatility, or any key conflict present.
+
+7. RISK WARNING
+   - Required (non-null) for: any BUY/SELL action, high volatility readings, or key conflicts.
+   - null is acceptable only for HOLD / NOT_BUY with no conflicts.
+
+OUTPUT FORMAT:
+- Return a single JSON object. One key per ticker (the ticker symbol as string key).
+- Each value must conform exactly to the schema below.
+- No markdown, no commentary, no extra keys.
+
+SCHEMA:
+{output_schema}
+"""
+    }
+   ]
    )
    result = response.choices[0].message.content
    print(result)
