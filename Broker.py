@@ -32,15 +32,15 @@ def confirmstatus():
 
     endpoint = "iserver/auth/status"
 
-    auth_request = requests.get(url=base_url+endpoint, verify=False)
-
-    if not auth_request:
+    Connection_status = json.loads(requests.get(url=base_url+endpoint, verify=False).text)
+    if not Connection_status:
         sys.exit("IBKR API not connected")
 
-    elif auth_request["authenticated"] != True or auth_request["connected"] != True:
+    elif Connection_status["authenticated"] != True or Connection_status["connected"] != True:
         sys.exit("IBKR API not connected")
-        
-    return auth_request.text
+    
+    else:
+        print("Connected to IBKR API")
 
 ##Get net_liquidation and total cash left
 def get_portfolio_value(account_id):
