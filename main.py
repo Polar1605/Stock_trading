@@ -26,13 +26,11 @@ if filtered_dataframe_response.empty:
     print("No trades made today")
 else:
     for row, columns in filtered_dataframe_response.iterrows():
-        if columns["action"] == "BUY":
-            print(f"Bought {Quantity} {row} at USD {columns['buying_price']}")                                 
+        if columns["action"] == "BUY":                          
             place_market_order(account_id, watchlist[row], "BUY", get_price(row), Quantity) 
         elif columns["action"] == "SELL":
-            print(f"Sold {Quantity} {row} at USD {columns['selling_price']}")
             place_market_order(account_id, watchlist[row], "SELL", get_price(row), Quantity)
-        profitloss = (columns["Buying_price"] - get_price(row)) * Quantity
+        profitloss = (columns["avg_cost"] - get_price(row)) * Quantity
         db.execute("INSERT INTO LLM_TRADES (ticker, action, reasoning, risk_posture, signal_alignment, profitloss, date) VALUES(?, ?, ?, ?, ?, ?, ?)",
                     (row, columns["action"], json.dumps(columns["reasoning"]), columns["risk_posture"], json.dumps(columns["signal_alignment"]), profitloss, datetime.datetime.now()))
         
@@ -42,5 +40,5 @@ df = pd.read_sql_query(
     "SELECT * FROM LLM_TRADES ORDER BY date DESC",
     connection
 )
-print(df)
+
 

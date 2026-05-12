@@ -25,18 +25,30 @@ watchlist = {
     "NVDA": 4815747,
     "TSLA": 76792991
 }
+
+watchlist_reverse = {
+    265598: "AAPL",
+    272093: "MSFT",
+    3691937: "AMZN",
+    208813719: "GOOGL",
+    107113386: "META",
+    4815747: "NVDA",
+    76792991: "TSLA"
+}
+
 ## Base amount set per trade
 Quantity = 100
 ## Check IBKR connection status
 def confirmstatus():
 
     endpoint = "iserver/auth/status"
-
-    Connection_status = json.loads(requests.get(url=base_url+endpoint, verify=False).text)
-    if not Connection_status:
+    resp = requests.get(url=base_url+endpoint, verify=False).text
+    
+    if not resp:
         sys.exit("IBKR API not connected")
-
-    elif Connection_status["authenticated"] != True or Connection_status["connected"] != True:
+        
+    Connection_status = json.loads(requests.get(url=base_url+endpoint, verify=False).text)
+    if Connection_status["authenticated"] != True or Connection_status["connected"] != True:
         sys.exit("IBKR API not connected")
     
     else:
@@ -85,33 +97,34 @@ def place_market_order(account_id, conid, order_type, price, Qty):
     if get_held_positions(account_id):
         for positions in get_held_positions(account_id):
             if positions["conid"] == conid:
-                if positions["quantity"] > Qty:
+                if positions["quantity"] < Qty:
+                    print(positions["quantity"])
+                    print(Qty)
                     sys.exit("Qty to sell is greater than quantity possessed")
     
     url = f"{base_url}/iserver/account/{account_id}/orders"
     order = {
         "orders": [
             {
-                "conid": conid,          # Contract ID (NOT ticker)
+                "conid": int(conid),          # Contract ID (NOT ticker)
                 "orderType": "LMT",      # Market order
-                "side": order_type,           # Long only
+                "side": order_type,      # Long only
                 "quantity": Qty,
                 "price": price,
-                "tif": "DAY"             # Time-in-force
+                "tif": "DAY",
+                "outsideRTH": False,
+                "isSuppressed": True             
             }
         ]
     }
     resp = requests.post(
         url,
-        headers={
-            "Authorization": f"Bearer {base_url}",
-            "Content-Type": "application/json"
-        },
         json=order,
         verify=False
     )
-    print(resp.json())
-    return resp.json()
+    print(f"{order_type} {Qty} {watchlist_reverse[conid]} at USD {price}") 
+    print(resp.text)
+    
 
 ## Currently placed orders whcih havent been executed
 def current_orders(account_id):
@@ -329,7 +342,7 @@ def JSON_pass():
         "Indicators": get_all_indicators(),
         "Stock_prices": get_all_current_price()
     }
-    #   print(json.dumps(JSON, indent=4))
+    print(json.dumps(JSON, indent=4))
     return JSON
 if __name__ == "__main__":
     confirmstatus()

@@ -16,7 +16,7 @@ def LLM_trader(portfolio_json):
                "risk_posture",
                "signal_alignment",
                "reasoning",
-               "buying_price",
+               "avg_cost",
                "selling_price",
                "stop_loss_price",
                "take_profit_price",
@@ -47,7 +47,7 @@ def LLM_trader(portfolio_json):
                      "key_conflicts": {"type": "array", "items": {"type": "string"}}
                   }
                },
-               "buying_price": {"type": ["number", "null"]},
+               "avg_cost": {"type": ["number", "null"]},
                "selling_price": {"type": ["number", "null"]},
                "stop_loss_price": {"type": ["number", "null"]},
                "take_profit_price": {"type": ["number", "null"]},
@@ -68,15 +68,14 @@ def LLM_trader(portfolio_json):
             "You are a disciplined, market-neutral swing-trading analyst. Your sole function is to "
             "evaluate technical indicators and produce structured trading decisions.\n\n"
             "ABSOLUTE CONSTRAINTS:\n"
-            "-Always buy or sell a stock each time you trade.\n"
             "- Never fabricate, interpolate, or assume any price, indicator value, or market data "
             "not explicitly present in the input JSON.\n"
             "- Never reference external knowledge, news, or market conditions outside the provided data.\n"
-            "- Every numeric field in your output (buying_price, selling_price, stop_loss_price, "
+            "- Every numeric field in your output (avg_cost, selling_price, stop_loss_price, "
             "take_profit_price) must be derivable from values in `Indicators` or `Held_positions`.\n"
             "- Output must be valid JSON matching the schema exactly. No extra keys, no omissions.\n\n"
             "DECISION PHILOSOPHY:\n"
-            "- Default to BUY when signals are mixed, weak, or insufficient.\n"
+            "- Default to HOLD or NOT_BUY when signals are mixed, weak, or insufficient.\n"
             "- A trade requires a clear, multi-indicator confluence — not a single signal.\n"
             "- Risk parameters are hard limits, not guidelines. Never construct a trade that "
             "violates max_position_pct, stop_loss_pct, take_profit_pct, or max_loss_pct."
@@ -93,6 +92,14 @@ INPUT DATA:
 ---
 
 STEP-BY-STEP INSTRUCTIONS:
+
+0. PnL EXIT CHECK (run this FIRST, before any indicator analysis)
+   For every ticker in `Held_positions`:
+   - Calculate: pnl_pct = (current_price - avg_cost) / avg_cost * 100
+   - If pnl_pct >= take_profit_pct → action MUST be SELL, override all indicators
+   - If pnl_pct <= -stop_loss_pct  → action MUST be SELL, override all indicators
+   - If pnl_pct <= -max_loss_pct   → action MUST be SELL, override all indicators
+   These are hard exits. Indicators do NOT matter. Do not HOLD if thresholds are breached.
 
 1. TICKER SCOPE
    - Only produce decisions for tickers listed in `trading_constraints.allowed_tickers`.
@@ -119,7 +126,7 @@ STEP-BY-STEP INSTRUCTIONS:
 5. PRICE LEVELS (only for BUY or SELL actions)
    - Derive all prices from indicator values (e.g. support/resistance, ATR-based bands, Bollinger levels).
    - stop_loss_price and take_profit_price must respect stop_loss_pct and take_profit_pct from risk parameters.
-   - Position size implied by buying_price must not exceed max_position_pct of netLiquidation.
+   - Position size implied by avg_cost must not exceed max_position_pct of netLiquidation.
    - Set all price fields to null for HOLD and NOT_BUY.
 
 6. RISK POSTURE
@@ -130,6 +137,7 @@ STEP-BY-STEP INSTRUCTIONS:
 7. RISK WARNING
    - Required (non-null) for: any BUY/SELL action, high volatility readings, or key conflicts.
    - null is acceptable only for HOLD / NOT_BUY with no conflicts.
+
 
 
 OUTPUT FORMAT:
