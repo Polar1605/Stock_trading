@@ -9,9 +9,6 @@ import yfinance as yf
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 # Show all rows
 pd.set_option('display.max_rows', None)
-x = 2
-x = 3
-
 
 # Show all columns
 pd.set_option('display.max_columns', None)
