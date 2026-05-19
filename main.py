@@ -34,7 +34,7 @@ else:
                     (row, columns["action"], json.dumps(columns["reasoning"]), columns["risk_posture"], json.dumps(columns["signal_alignment"]), profitloss, datetime.datetime.now()))
         
 
-##connection.commit()
+connection.commit()
 df = pd.read_sql_query(
     "SELECT * FROM LLM_TRADES ORDER BY date DESC",
     connection

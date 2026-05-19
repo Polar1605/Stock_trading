@@ -88,7 +88,7 @@ def get_held_positions(account_id):
                 "quantity": p['position'],
                 "avg_cost": p['avgCost'],
                 "pct_market_value": p['mktValue']/get_portfolio_value(account_id)["netLiquidation"],
-                "pct_unrealizedPnl": p['unrealizedPnl']/ (p['avgCost'] * p['position'])
+                "pct_unrealizedPnl": p['unrealizedPnl'] / (p['avgCost'] * p['position']) if (p['avgCost'] * p['position']) != 0 else 0
             })
     else:
         return None
