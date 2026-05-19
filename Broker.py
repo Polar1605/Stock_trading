@@ -9,6 +9,9 @@ import yfinance as yf
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 # Show all rows
 pd.set_option('display.max_rows', None)
+x = 2
+x = 3
+
 
 # Show all columns
 pd.set_option('display.max_columns', None)
@@ -101,8 +104,6 @@ def place_market_order(account_id, conid, order_type, price, Qty):
         for positions in get_held_positions(account_id):
             if positions["conid"] == conid:
                 if positions["quantity"] < Qty:
-                    print(positions["quantity"])
-                    print(Qty)
                     sys.exit("Qty to sell is greater than quantity possessed")
     
     url = f"{base_url}/iserver/account/{account_id}/orders"
@@ -345,11 +346,10 @@ def JSON_pass():
         "Indicators": get_all_indicators(),
         "Stock_prices": get_all_current_price()
     }
-    print(json.dumps(JSON, indent=4))
     return JSON
 if __name__ == "__main__":
     confirmstatus()
-    ##place_market_order(account_id, 265598, "BUY", get_price("AAPL"), 1)
+
 
     
     

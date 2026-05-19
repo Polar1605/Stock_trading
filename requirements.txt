@@ -1,0 +1,10 @@
+requests
+pandas
+numpy
+yfinance
+openai
+selenium
+python-dotenv
+pyotp
+matplotlib
+urllib3

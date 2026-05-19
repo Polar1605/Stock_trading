@@ -3,7 +3,7 @@ This is a pet Project Started in 2025 winter break Y1 December and finished "kin
 
 The project uses the IBKR web API to collect the OHLCV data and other data such as current prices/buying prices of the stocks such that it knows how many % its up on a trade etc etc to force it to maintain something like a stop loss as well as a mandatory take profit percentage.
 
-Requirements
+# Requirements
 requests
 pandas
 numpy
