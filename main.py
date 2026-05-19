@@ -18,7 +18,6 @@ LLM_response = json.loads(LLM_trader(JSON_pass()))
 
 dataframe_response = pd.DataFrame.from_dict(LLM_response, orient="index")
 filtered_dataframe_response = dataframe_response[dataframe_response["action"].isin(["BUY", "SELL"])]
-print(filtered_dataframe_response)
 
 if filtered_dataframe_response.empty:
     db.execute("INSERT INTO LLM_TRADES (ticker, action, reasoning, risk_posture, signal_alignment, profitloss, date) VALUES(?, ?, ?, ?, ?, ?, ?)",

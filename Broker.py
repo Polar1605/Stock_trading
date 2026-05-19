@@ -42,7 +42,10 @@ Quantity = 100
 def confirmstatus():
 
     endpoint = "iserver/auth/status"
-    resp = requests.get(url=base_url+endpoint, verify=False).text
+    try:
+        resp = requests.get(url=base_url+endpoint, verify=False).text
+    except:
+        sys.exit("IBKR gateway not connected")   
     
     if not resp:
         sys.exit("IBKR API not connected")

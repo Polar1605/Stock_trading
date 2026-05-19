@@ -152,7 +152,6 @@ SCHEMA:
    ]
    )
    result = response.choices[0].message.content
-   print(result)
    return result
 
 
