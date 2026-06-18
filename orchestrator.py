@@ -26,6 +26,7 @@ logging.basicConfig(
     ],
 )
 log = logging.getLogger(__name__)
+logging.getLogger("WDM").setLevel(logging.WARNING)
 
 # --- Project imports (after logging is configured) ---
 import pandas as pd

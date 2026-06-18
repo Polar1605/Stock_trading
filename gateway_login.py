@@ -16,6 +16,7 @@ from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
+from selenium.webdriver.common.action_chains import ActionChains
 from webdriver_manager.chrome import ChromeDriverManager
 from dotenv import load_dotenv
 
@@ -57,7 +58,7 @@ def start_gateway() -> subprocess.Popen:
         cwd=GATEWAY_DIR,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        creationflags=subprocess.CREATE_NEW_CONSOLE,
+        creationflags=subprocess.CREATE_NO_WINDOW,
     )
     log.info(f"Gateway started (PID {_gateway_proc.pid})")
     _wait_for_gateway_ready(timeout=90)
@@ -104,7 +105,7 @@ def login_ibkr():
     if not username or not password:
         raise EnvironmentError("IBKR_USERNAME / IBKR_PASSWORD not set in .env")
 
-    log.info("Launching headless Chrome to log into IBKR gateway (paper=%s)...", paper)
+    log.info("Launching Chrome to log into IBKR gateway (paper=%s)...", paper)
     driver = _build_driver()
     try:
         _do_login(driver, username, password, paper=paper)
@@ -116,6 +117,7 @@ def login_ibkr():
 
 def _build_driver() -> webdriver.Chrome:
     opts = Options()
+    opts.add_argument("--log-level=3")
     opts.add_argument("--ignore-certificate-errors")
     opts.add_argument("--ignore-ssl-errors=yes")
     opts.add_argument("--allow-insecure-localhost")
@@ -143,7 +145,7 @@ def _do_login(driver: webdriver.Chrome, username: str, password: str, paper: boo
     # Locate username field
     user_field = _find_element(wait, [
         (By.CSS_SELECTOR, "input[placeholder='Username']"),
-        (By.ID, "user_name"),
+        (By.ID, "xyz-field-username"),
         (By.NAME, "user_name"),
     ])
     user_field.clear()
@@ -153,7 +155,7 @@ def _do_login(driver: webdriver.Chrome, username: str, password: str, paper: boo
     # Locate password field
     pass_field = _find_element(wait, [
         (By.CSS_SELECTOR, "input[placeholder='Password']"),
-        (By.ID, "password"),
+        (By.ID, "xyz-field-password"),
         (By.NAME, "password"),
         (By.CSS_SELECTOR, "input[type='password']"),
     ])
@@ -178,33 +180,29 @@ def _do_login(driver: webdriver.Chrome, username: str, password: str, paper: boo
 
 def _enable_paper_toggle(driver: webdriver.Chrome, wait: WebDriverWait):
     """Switch the Live/Paper toggle to Paper on the IBKR gateway login form."""
-    # The login page has a "Live [toggle] Paper" switch. Click the "Paper" text or
-    # the toggle input to switch modes. Try JS click as fallback for stale/obscured elements.
-    paper_locators = [
-        (By.XPATH, "//span[normalize-space(text())='Paper']"),
-        (By.XPATH, "//label[normalize-space(text())='Paper']"),
-        (By.XPATH, "//*[normalize-space(text())='Paper' and not(self::script)]"),
+    driver.save_screenshot(str(Path(__file__).parent / "logs" / "selenium_before_toggle.png"))
+    log.info("Attempting to click Paper trading toggle...")
+
+    # Try clicking the "Paper" text label or the toggle input directly
+    locators = [
+        (By.ID, "toggle1"),
     ]
-    for by, value in paper_locators:
+    for by, value in locators:
         try:
-            el = WebDriverWait(driver, 8).until(EC.element_to_be_clickable((by, value)))
+            el = WebDriverWait(driver, 8).until(EC.presence_of_element_located((by, value)))
+            driver.execute_script("arguments[0].scrollIntoView(true);", el)
+            time.sleep(0.2)
             driver.execute_script("arguments[0].click();", el)
             log.info("Paper trading toggle clicked via '%s'", value)
             time.sleep(0.5)
+            driver.save_screenshot(str(Path(__file__).parent / "logs" / "selenium_after_toggle.png"))
             return
-        except Exception:
+        except Exception as e:
+            log.debug("Locator '%s' failed: %s", value, e)
             continue
 
-    # Last resort: find any checkbox/toggle input and click it via JS
-    try:
-        el = driver.find_element(By.CSS_SELECTOR, "input[type='checkbox']")
-        driver.execute_script("arguments[0].click();", el)
-        log.info("Paper trading toggle clicked via checkbox fallback")
-        return
-    except Exception:
-        pass
-
     log.warning("Paper trading toggle not found — proceeding without it")
+    driver.save_screenshot(str(Path(__file__).parent / "logs" / "selenium_toggle_failed.png"))
 
 
 def _find_element(wait: WebDriverWait, locators: list):
