@@ -152,7 +152,9 @@ SCHEMA:
    ]
    )
    result = response.choices[0].message.content
+   print(result)
    return result
+LLM_trader(JSON_pass)
 
 
 
