@@ -1,89 +1,34 @@
+import json
 from openai import OpenAI
 from Broker import *
-client = OpenAI()
+from dotenv import load_dotenv
+from anthropic import Anthropic
+
+load_dotenv()
+clientAnthropic = Anthropic()
+clientOpenAI = OpenAI()
 
 
+_SYSTEM_CONTENT = (
+    "You are a disciplined, market-neutral swing-trading analyst. Your sole function is to "
+    "evaluate technical indicators and produce structured trading decisions.\n\n"
+    "ABSOLUTE CONSTRAINTS:\n"
+    "- Never fabricate, interpolate, or assume any price, indicator value, or market data "
+    "not explicitly present in the input JSON.\n"
+    "- Never reference external knowledge, news, or market conditions outside the provided data.\n"
+    "- Every numeric field in your output (avg_cost, selling_price, stop_loss_price, "
+    "take_profit_price) must be derivable from values in `Indicators` or `Held_positions`.\n"
+    "- Output must be valid JSON matching the schema exactly. No extra keys, no omissions.\n\n"
+    "DECISION PHILOSOPHY:\n"
+    "- Default to HOLD or NOT_BUY when signals are mixed, weak, or insufficient.\n"
+    "- A trade requires a clear, multi-indicator confluence — not a single signal.\n"
+    "- Risk parameters are hard limits, not guidelines. Never construct a trade that "
+    "violates max_position_pct, stop_loss_pct, take_profit_pct, or max_loss_pct."
+)
 
-# Output schema: ensures the model returns strictly structured JSON
-def LLM_trader(portfolio_json):
-   output_schema = {
-      "type": "object",
-      "additionalProperties": {
-         "type": "object",
-         "required": [
-               "in_portfolio",
-               "action",
-               "risk_posture",
-               "signal_alignment",
-               "reasoning",
-               "avg_cost",
-               "selling_price",
-               "stop_loss_price",
-               "take_profit_price",
-               "risk_warning"
-         ],
-         "properties": {
-               "in_portfolio": {"type": "boolean"},
-               "action": {"type": "string", "enum": ["BUY", "SELL", "HOLD", "NOT_BUY"]},
-               "risk_posture": {"type": "string", "enum": ["defensive", "neutral", "aggressive"]},
-               "signal_alignment": {
-                  "type": "object",
-                  "required": ["bullish", "bearish", "neutral"],
-                  "properties": {
-                     "bullish": {"type": "integer", "minimum": 0},
-                     "bearish": {"type": "integer", "minimum": 0},
-                     "neutral": {"type": "integer", "minimum": 0}
-                  }
-               },
-               "reasoning": {
-                  "type": "object",
-                  "required": ["trend", "momentum", "volatility", "mean_reversion", "volume", "key_conflicts"],
-                  "properties": {
-                     "trend": {"type": "string"},
-                     "momentum": {"type": "string"},
-                     "volatility": {"type": "string"},
-                     "mean_reversion": {"type": "string"},
-                     "volume": {"type": "string"},
-                     "key_conflicts": {"type": "array", "items": {"type": "string"}}
-                  }
-               },
-               "avg_cost": {"type": ["number", "null"]},
-               "selling_price": {"type": ["number", "null"]},
-               "stop_loss_price": {"type": ["number", "null"]},
-               "take_profit_price": {"type": ["number", "null"]},
-               "risk_warning": {"type": ["string", "null"]}
-         }
-      }
-   }
 
-   # Make the API call
-   response = client.chat.completions.create(
-      model="gpt-4.1",
-      response_format={"type": "json_object"},
-      temperature=0,  
-      messages=[
-    {
-        "role": "system",
-        "content": (
-            "You are a disciplined, market-neutral swing-trading analyst. Your sole function is to "
-            "evaluate technical indicators and produce structured trading decisions.\n\n"
-            "ABSOLUTE CONSTRAINTS:\n"
-            "- Never fabricate, interpolate, or assume any price, indicator value, or market data "
-            "not explicitly present in the input JSON.\n"
-            "- Never reference external knowledge, news, or market conditions outside the provided data.\n"
-            "- Every numeric field in your output (avg_cost, selling_price, stop_loss_price, "
-            "take_profit_price) must be derivable from values in `Indicators` or `Held_positions`.\n"
-            "- Output must be valid JSON matching the schema exactly. No extra keys, no omissions.\n\n"
-            "DECISION PHILOSOPHY:\n"
-            "- Default to HOLD or NOT_BUY when signals are mixed, weak, or insufficient.\n"
-            "- A trade requires a clear, multi-indicator confluence — not a single signal.\n"
-            "- Risk parameters are hard limits, not guidelines. Never construct a trade that "
-            "violates max_position_pct, stop_loss_pct, take_profit_pct, or max_loss_pct."
-        )
-    },
-    {
-        "role": "user",
-        "content": f"""
+def _build_user_message(portfolio_json, output_schema, model_name):
+    return f"""
 You will analyze the portfolio and technical indicators below and return one trading decision per ticker.
 
 ---
@@ -141,23 +86,117 @@ STEP-BY-STEP INSTRUCTIONS:
 
 
 OUTPUT FORMAT:
-- Return a single JSON object. One key per ticker (the ticker symbol as string key).
-- Each value must conform exactly to the schema below.
+- Return a single JSON object with one top-level key: the model name exactly as "{model_name}"
+- The value of that key is an object with one key per ticker (the ticker symbol as string key).
+- Each ticker value must conform exactly to the schema below.
 - No markdown, no commentary, no extra keys.
 
 SCHEMA:
 {output_schema}
 """
+
+
+def _parse_anthropic_json(text):
+    text = text.strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[-1]
+        if text.endswith("```"):
+            text = text.rsplit("```", 1)[0]
+    return json.loads(text.strip())
+
+
+def LLM_trader(portfolio_json):
+    output_schema = {
+        "type": "object",
+        "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+                "type": "object",
+                "required": [
+                    "in_portfolio",
+                    "action",
+                    "risk_posture",
+                    "signal_alignment",
+                    "reasoning",
+                    "avg_cost",
+                    "selling_price",
+                    "stop_loss_price",
+                    "take_profit_price",
+                    "risk_warning"
+                ],
+                "properties": {
+                    "in_portfolio": {"type": "boolean"},
+                    "action": {"type": "string", "enum": ["BUY", "SELL", "HOLD", "NOT_BUY"]},
+                    "risk_posture": {"type": "string", "enum": ["defensive", "neutral", "aggressive"]},
+                    "signal_alignment": {
+                        "type": "object",
+                        "required": ["bullish", "bearish", "neutral"],
+                        "properties": {
+                            "bullish": {"type": "integer", "minimum": 0},
+                            "bearish": {"type": "integer", "minimum": 0},
+                            "neutral": {"type": "integer", "minimum": 0}
+                        }
+                    },
+                    "reasoning": {
+                        "type": "object",
+                        "required": ["trend", "momentum", "volatility", "mean_reversion", "volume", "key_conflicts"],
+                        "properties": {
+                            "trend": {"type": "string"},
+                            "momentum": {"type": "string"},
+                            "volatility": {"type": "string"},
+                            "mean_reversion": {"type": "string"},
+                            "volume": {"type": "string"},
+                            "key_conflicts": {"type": "array", "items": {"type": "string"}}
+                        }
+                    },
+                    "avg_cost": {"type": ["number", "null"]},
+                    "selling_price": {"type": ["number", "null"]},
+                    "stop_loss_price": {"type": ["number", "null"]},
+                    "take_profit_price": {"type": ["number", "null"]},
+                    "risk_warning": {"type": ["string", "null"]}
+                }
+            }
+        }
     }
-   ]
-   )
-   result = response.choices[0].message.content
-   print(result)
-   return result
-LLM_trader(JSON_pass)
 
+    gpt5_response = clientOpenAI.chat.completions.create(
+        model="gpt-5",
+        response_format={"type": "json_object"},
+        messages=[
+            {"role": "system", "content": _SYSTEM_CONTENT},
+            {"role": "user", "content": _build_user_message(portfolio_json, output_schema, "GPT_5")},
+        ]
+    )
+    result = json.loads(gpt5_response.choices[0].message.content)
 
+    gpt5_mini_response = clientOpenAI.chat.completions.create(
+        model="gpt-5-mini",
+        response_format={"type": "json_object"},
+        messages=[
+            {"role": "system", "content": _SYSTEM_CONTENT},
+            {"role": "user", "content": _build_user_message(portfolio_json, output_schema, "GPT_5_mini")},
+        ]
+    )
+    result.update(json.loads(gpt5_mini_response.choices[0].message.content))
 
+    sonnet_response = clientAnthropic.messages.create(
+        model="claude-sonnet-4-6",
+        max_tokens=4096,
+        system=_SYSTEM_CONTENT,
+        messages=[
+            {"role": "user", "content": _build_user_message(portfolio_json, output_schema, "claude_sonnet_4_6")},
+        ]
+    )
+    result.update(_parse_anthropic_json(sonnet_response.content[0].text))
 
+    opus_response = clientAnthropic.messages.create(
+        model="claude-opus-4-8",
+        max_tokens=4096,
+        system=_SYSTEM_CONTENT,
+        messages=[
+            {"role": "user", "content": _build_user_message(portfolio_json, output_schema, "claude_opus_4_8")},
+        ]
+    )
+    result.update(_parse_anthropic_json(opus_response.content[0].text))
 
-
+    return result

@@ -37,7 +37,7 @@ watchlist_reverse = {
 }
 
 ## Base amount set per trade
-Quantity = 100
+Quantity = 10
 ## Check IBKR connection status
 def confirmstatus():
 

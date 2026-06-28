@@ -40,12 +40,38 @@ from Broker import (
     JSON_pass,
     place_market_order,
     get_price,
+    get_held_positions,
     account_id,
     watchlist,
     Quantity,
 )
 
 DB_PATH = Path(__file__).parent / "Database.db"
+
+KNOWN_TABLES = {"GPT_5", "GPT_5_mini", "claude_sonnet_4_6", "claude_opus_4_8"}
+
+
+def _log_and_trade(cursor, table, ticker, cols, price, ibkr_avg_costs):
+    side     = cols["action"]
+    avg_cost = ibkr_avg_costs.get(ticker)
+    pnl      = (price - avg_cost) * Quantity if side == "SELL" and avg_cost is not None else None
+    pnl_str = f"${pnl:.2f}" if pnl is not None else "n/a"
+    log.info(f"  [{table}] {side} {Quantity}x {ticker} @ ${price:.2f}  (pnl≈{pnl_str})")
+    place_market_order(account_id, watchlist[ticker], side, price, Quantity)
+    cursor.execute(
+        f"INSERT INTO {table} "
+        "(ticker, action, reasoning, risk_posture, signal_alignment, profitloss, date) "
+        "VALUES (?,?,?,?,?,?,?)",
+        (
+            ticker,
+            side,
+            json.dumps(cols["reasoning"]),
+            cols["risk_posture"],
+            json.dumps(cols["signal_alignment"]),
+            pnl,
+            dt.datetime.now(),
+        ),
+    )
 
 
 def run_trading_session():
@@ -59,52 +85,39 @@ def run_trading_session():
     # 2. Confirm the API is live
     confirmstatus()
 
-    # 3. Gather market data and get the LLM decision
+    # 3. Gather market data and get decisions from all LLMs
     log.info("Fetching market data and indicators...")
     payload = JSON_pass()
-    log.info("Sending data to LLM for trade decisions...")
-    raw = LLM_trader(payload)
-    decisions = json.loads(raw)
+    held = get_held_positions(account_id) or []
+    ibkr_avg_costs = {p["ticker"]: p["avg_cost"] for p in held}
+    log.info("Sending data to LLMs for trade decisions...")
+    all_decisions = LLM_trader(payload)
+    # all_decisions = {"gpt-5": {"AAPL": {...}, ...}, "gpt-5-mini": {...}, ...}
 
-    df = pd.DataFrame.from_dict(decisions, orient="index")
-    trades = df[df["action"].isin(["BUY", "SELL"])]
-
-    # 4. Execute trades and log to DB
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
 
-    if trades.empty:
-        log.info("LLM decision: no trades today — all HOLD / NOT_BUY")
-        cursor.execute(
-            "INSERT INTO LLM_TRADES "
-            "(ticker, action, reasoning, risk_posture, signal_alignment, profitloss, date) "
-            "VALUES (?,?,?,?,?,?,?)",
-            (None, None, None, None, None, None, dt.datetime.now()),
-        )
-    else:
-        for ticker, cols in trades.iterrows():
-            conid  = watchlist[ticker]
-            price  = get_price(ticker)
-            side   = cols["action"]
-            pnl    = (cols["avg_cost"] - price) * Quantity
+    # 4. Execute trades per LLM independently and log to each model's table
+    for table, decisions in all_decisions.items():
+        if table not in KNOWN_TABLES:
+            log.warning(f"Unknown table key '{table}' from LLM response, skipping")
+            continue
 
-            log.info(f"  {side} {Quantity}x {ticker} @ ${price:.2f}  (avg_cost=${cols['avg_cost']}, pnl≈${pnl:.2f})")
-            place_market_order(account_id, conid, side, price, Quantity)
+        df     = pd.DataFrame.from_dict(decisions, orient="index")
+        trades = df[df["action"].isin(["BUY", "SELL"])]
 
+        if trades.empty:
+            log.info(f"[{table}] No trades today — all HOLD / NOT_BUY")
             cursor.execute(
-                "INSERT INTO LLM_TRADES "
+                f"INSERT INTO {table} "
                 "(ticker, action, reasoning, risk_posture, signal_alignment, profitloss, date) "
                 "VALUES (?,?,?,?,?,?,?)",
-                (
-                    ticker,
-                    side,
-                    json.dumps(cols["reasoning"]),
-                    cols["risk_posture"],
-                    json.dumps(cols["signal_alignment"]),
-                    pnl,
-                    dt.datetime.now(),
-                ),
+                (None, None, None, None, None, None, dt.datetime.now()),
             )
+        else:
+            for ticker, cols in trades.iterrows():
+                price = get_price(ticker)
+                _log_and_trade(cursor, table, ticker, cols, price, ibkr_avg_costs)
 
     conn.commit()
     conn.close()
