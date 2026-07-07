@@ -181,7 +181,7 @@ def LLM_trader(portfolio_json):
 
     sonnet_response = clientAnthropic.messages.create(
         model="claude-sonnet-4-6",
-        max_tokens=4096,
+        max_tokens=8192,
         system=_SYSTEM_CONTENT,
         messages=[
             {"role": "user", "content": _build_user_message(portfolio_json, output_schema, "claude_sonnet_4_6")},
@@ -191,7 +191,7 @@ def LLM_trader(portfolio_json):
 
     opus_response = clientAnthropic.messages.create(
         model="claude-opus-4-8",
-        max_tokens=4096,
+        max_tokens=8192,
         system=_SYSTEM_CONTENT,
         messages=[
             {"role": "user", "content": _build_user_message(portfolio_json, output_schema, "claude_opus_4_8")},

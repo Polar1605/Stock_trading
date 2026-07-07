@@ -123,9 +123,26 @@ def place_market_order(account_id, conid, order_type, price, Qty):
         json=order,
         verify=False
     )
-    print(f"{order_type} {Qty} {watchlist_reverse[conid]} at USD {price}") 
-    print(resp.text)
-    
+    print(f"{order_type} {Qty} {watchlist_reverse[conid]} at USD {price}")
+
+    data = resp.json()
+
+    ## IBKR returns a confirmation prompt (e.g. percentage constraint warnings)
+    ## instead of an order confirmation when a precheck triggers. Auto-confirm
+    ## and keep replying until an actual order confirmation comes back.
+    while isinstance(data, list) and data and "id" in data[0] and "message" in data[0]:
+        reply_id = data[0]["id"]
+        print(f"Order confirmation required: {data[0]['message']} -> auto-confirming")
+        reply_resp = requests.post(
+            f"{base_url}/iserver/reply/{reply_id}",
+            json={"confirmed": True},
+            verify=False
+        )
+        print(reply_resp.text)
+        data = reply_resp.json()
+
+    print(data)
+    return data
 
 ## Currently placed orders whcih havent been executed
 def current_orders(account_id):
