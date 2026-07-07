@@ -3,6 +3,7 @@ pandas
 numpy
 yfinance
 openai
+anthropic
 selenium
 python-dotenv
 pyotp
