@@ -1,12 +1,18 @@
 import json
+import logging
 from openai import OpenAI
 from Broker import *
 from dotenv import load_dotenv
 from anthropic import Anthropic
 
 load_dotenv()
-clientAnthropic = Anthropic()
-clientOpenAI = OpenAI()
+
+# GPT-5 reasoning on this payload runs ~2.5 min, so the timeout has to be generous --
+# but not absent: an unbounded default let a DNS blip hang a session for 5m23s.
+clientAnthropic = Anthropic(timeout=300.0, max_retries=2)
+clientOpenAI = OpenAI(timeout=300.0, max_retries=2)
+
+log = logging.getLogger(__name__)
 
 
 _SYSTEM_CONTENT = (
@@ -27,15 +33,7 @@ _SYSTEM_CONTENT = (
 )
 
 
-def _build_user_message(portfolio_json, output_schema, model_name):
-    return f"""
-You will analyze the portfolio and technical indicators below and return one trading decision per ticker.
-
----
-INPUT DATA:
-{portfolio_json}
----
-
+_STEP_INSTRUCTIONS = """
 STEP-BY-STEP INSTRUCTIONS:
 
 0. PnL EXIT CHECK (run this FIRST, before any indicator analysis)
@@ -82,8 +80,18 @@ STEP-BY-STEP INSTRUCTIONS:
 7. RISK WARNING
    - Required (non-null) for: any BUY/SELL action, high volatility readings, or key conflicts.
    - null is acceptable only for HOLD / NOT_BUY with no conflicts.
+"""
 
 
+def _build_user_message(portfolio_json, output_schema, model_name):
+    return f"""
+You will analyze the portfolio and technical indicators below and return one trading decision per ticker.
+
+---
+INPUT DATA:
+{portfolio_json}
+---
+{_STEP_INSTRUCTIONS}
 
 OUTPUT FORMAT:
 - Return a single JSON object with one top-level key: the model name exactly as "{model_name}"
@@ -96,16 +104,199 @@ SCHEMA:
 """
 
 
-def _parse_anthropic_json(text):
-    text = text.strip()
-    if text.startswith("```"):
-        text = text.split("\n", 1)[-1]
-        if text.endswith("```"):
-            text = text.rsplit("```", 1)[0]
-    return json.loads(text.strip())
+def _build_user_message_tool(portfolio_json, tickers):
+    return f"""
+You will analyze the portfolio and technical indicators below and return one trading decision per ticker.
+
+---
+INPUT DATA:
+{portfolio_json}
+---
+{_STEP_INSTRUCTIONS}
+
+OUTPUT FORMAT:
+- Call the submit_decisions tool exactly once.
+- Its `decisions` array must contain exactly one entry per ticker in {tickers} — no more, no fewer —
+  with that ticker symbol in the entry's `ticker` field.
+"""
 
 
-def LLM_trader(portfolio_json):
+def _nullable(json_type):
+    return {"anyOf": [{"type": json_type}, {"type": "null"}]}
+
+
+def _decision_schema(tickers):
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": [
+            "ticker",
+            "in_portfolio",
+            "action",
+            "risk_posture",
+            "signal_alignment",
+            "reasoning",
+            "avg_cost",
+            "selling_price",
+            "stop_loss_price",
+            "take_profit_price",
+            "risk_warning"
+        ],
+        "properties": {
+            "ticker": {"type": "string", "enum": list(tickers)},
+            "in_portfolio": {"type": "boolean"},
+            "action": {"type": "string", "enum": ["BUY", "SELL", "HOLD", "NOT_BUY"]},
+            "risk_posture": {"type": "string", "enum": ["defensive", "neutral", "aggressive"]},
+            "signal_alignment": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["bullish", "bearish", "neutral"],
+                "properties": {
+                    "bullish": {"type": "integer"},
+                    "bearish": {"type": "integer"},
+                    "neutral": {"type": "integer"}
+                }
+            },
+            "reasoning": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["trend", "momentum", "volatility", "mean_reversion", "volume", "key_conflicts"],
+                "properties": {
+                    "trend": {"type": "string"},
+                    "momentum": {"type": "string"},
+                    "volatility": {"type": "string"},
+                    "mean_reversion": {"type": "string"},
+                    "volume": {"type": "string"},
+                    "key_conflicts": {"type": "array", "items": {"type": "string"}}
+                }
+            },
+            "avg_cost": _nullable("number"),
+            "selling_price": _nullable("number"),
+            "stop_loss_price": _nullable("number"),
+            "take_profit_price": _nullable("number"),
+            "risk_warning": _nullable("string")
+        }
+    }
+
+
+def _build_decisions_tool(tickers):
+    """Forces Claude to answer via a validated tool call (input_schema, strict: true) instead of
+    free-text JSON — the API rejects/repairs non-conforming input before it ever reaches us, so
+    there's no "extra data after the JSON" failure mode to parse around.
+
+    Decisions are a flat ARRAY, not one property per ticker. Strict mode compiles the schema into
+    a constrained-decoding grammar and caps a request at 16 union-typed (anyOf / nullable) params;
+    a property-per-ticker shape multiplies our 5 nullable price fields by the ticker count and
+    blows that budget at 4 tickers. The array shape holds it at a constant 5 however many tickers
+    we trade. `required` can no longer enforce one entry per ticker, so _decisions_by_ticker does
+    that check in Python instead."""
+    return {
+        "name": "submit_decisions",
+        "description": "Submit one trading decision per ticker.",
+        "strict": True,
+        "input_schema": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["decisions"],
+            "properties": {
+                "decisions": {
+                    "type": "array",
+                    "items": _decision_schema(tickers)
+                }
+            }
+        }
+    }
+
+
+def _decisions_by_ticker(decisions, tickers, model_name):
+    """Re-key the decisions array to {ticker: decision}, the shape the orchestrator's
+    DataFrame.from_dict(orient="index") expects. The schema can't enforce exactly-one-entry-per
+    -ticker (see _build_decisions_tool), so a short model gets logged and skipped rather than
+    silently trading on a partial view."""
+    by_ticker = {}
+    for decision in decisions:
+        ticker = decision["ticker"]
+        if ticker in by_ticker:
+            log.warning(f"[{model_name}] duplicate decision for {ticker}, keeping the first")
+            continue
+        by_ticker[ticker] = {k: v for k, v in decision.items() if k != "ticker"}
+
+    missing = [t for t in tickers if t not in by_ticker]
+    if missing:
+        log.warning(f"[{model_name}] no decision returned for {', '.join(missing)} — skipping those")
+
+    return by_ticker
+
+
+def _extract_decisions(response, tickers, model_name, tool_name="submit_decisions"):
+    for block in response.content:
+        if block.type == "tool_use" and block.name == tool_name:
+            return _decisions_by_ticker(block.input["decisions"], tickers, model_name)
+    raise ValueError(f"Expected a '{tool_name}' tool_use block, got: {response.content}")
+
+
+def _validated(by_ticker, model_name):
+    """Drop entries missing `action`. The orchestrator selects on df["action"], so a single
+    malformed entry would raise KeyError and take down the whole multi-model session."""
+    clean = {}
+    for ticker, decision in by_ticker.items():
+        if isinstance(decision, dict) and decision.get("action") in {"BUY", "SELL", "HOLD", "NOT_BUY"}:
+            clean[ticker] = decision
+        else:
+            log.warning(f"[{model_name}] dropping malformed decision for {ticker}: {decision}")
+    if not clean:
+        raise ValueError(f"[{model_name}] no usable decisions in response")
+    return clean
+
+
+def _openai_decisions(model, model_name, payload, output_schema):
+    """OpenAI models answer as free-text JSON (no strict tool schema), so the top-level key
+    is whatever the model felt like emitting -- normalise it back to model_name."""
+    response = clientOpenAI.chat.completions.create(
+        model=model,
+        response_format={"type": "json_object"},
+        messages=[
+            {"role": "system", "content": _SYSTEM_CONTENT},
+            {"role": "user", "content": _build_user_message(payload, output_schema, model_name)},
+        ]
+    )
+    parsed = json.loads(response.choices[0].message.content)
+
+    if model_name in parsed:
+        by_ticker = parsed[model_name]
+    elif len(parsed) == 1:
+        key, by_ticker = next(iter(parsed.items()))
+        log.warning(f"[{model_name}] response keyed as '{key}', re-keying")
+    else:
+        raise ValueError(f"[{model_name}] unexpected top-level keys: {list(parsed)}")
+
+    return _validated(by_ticker, model_name)
+
+
+def _anthropic_decisions(model, model_name, payload, tickers, decisions_tool):
+    response = clientAnthropic.messages.create(
+        model=model,
+        max_tokens=8192,
+        system=_SYSTEM_CONTENT,
+        tools=[decisions_tool],
+        tool_choice={"type": "tool", "name": "submit_decisions"},
+        messages=[
+            {"role": "user", "content": _build_user_message_tool(payload, tickers)},
+        ]
+    )
+    return _validated(_extract_decisions(response, tickers, model_name), model_name)
+
+
+def LLM_trader(base_payload, held_by_model):
+    """held_by_model maps table name -> that LLM's own shadow Held_positions (see
+    orchestrator._get_llm_held_positions). Each model must only see its own position, never
+    IBKR's blended account view, since 4 LLMs share one real account."""
+
+    def _payload_for(model_name):
+        payload = dict(base_payload)
+        payload["Held_positions"] = held_by_model.get(model_name)
+        return payload
+
     output_schema = {
         "type": "object",
         "additionalProperties": {
@@ -159,44 +350,35 @@ def LLM_trader(portfolio_json):
         }
     }
 
-    gpt5_response = clientOpenAI.chat.completions.create(
-        model="gpt-5",
-        response_format={"type": "json_object"},
-        messages=[
-            {"role": "system", "content": _SYSTEM_CONTENT},
-            {"role": "user", "content": _build_user_message(portfolio_json, output_schema, "GPT_5")},
-        ]
-    )
-    result = json.loads(gpt5_response.choices[0].message.content)
+    tickers = base_payload["trading_constraints"]["allowed_tickers"]
+    decisions_tool = _build_decisions_tool(tickers)
 
-    gpt5_mini_response = clientOpenAI.chat.completions.create(
-        model="gpt-5-mini",
-        response_format={"type": "json_object"},
-        messages=[
-            {"role": "system", "content": _SYSTEM_CONTENT},
-            {"role": "user", "content": _build_user_message(portfolio_json, output_schema, "GPT_5_mini")},
-        ]
-    )
-    result.update(json.loads(gpt5_mini_response.choices[0].message.content))
+    # Each model is polled independently: the four are competing strategies, so one model's
+    # network blip or malformed response must not discard the other three's decisions.
+    runners = [
+        ("GPT_5",
+         lambda: _openai_decisions("gpt-5", "GPT_5", _payload_for("GPT_5"), output_schema)),
+        ("GPT_5_mini",
+         lambda: _openai_decisions("gpt-5-mini", "GPT_5_mini", _payload_for("GPT_5_mini"), output_schema)),
+        ("claude_sonnet_4_6",
+         lambda: _anthropic_decisions("claude-sonnet-4-6", "claude_sonnet_4_6",
+                                      _payload_for("claude_sonnet_4_6"), tickers, decisions_tool)),
+        ("claude_opus_4_8",
+         lambda: _anthropic_decisions("claude-opus-4-8", "claude_opus_4_8",
+                                      _payload_for("claude_opus_4_8"), tickers, decisions_tool)),
+    ]
 
-    sonnet_response = clientAnthropic.messages.create(
-        model="claude-sonnet-4-6",
-        max_tokens=8192,
-        system=_SYSTEM_CONTENT,
-        messages=[
-            {"role": "user", "content": _build_user_message(portfolio_json, output_schema, "claude_sonnet_4_6")},
-        ]
-    )
-    result.update(_parse_anthropic_json(sonnet_response.content[0].text))
+    result = {}
+    for model_name, runner in runners:
+        try:
+            result[model_name] = runner()
+        except Exception as e:
+            log.error(f"[{model_name}] decision request failed, sitting today out: {e}")
 
-    opus_response = clientAnthropic.messages.create(
-        model="claude-opus-4-8",
-        max_tokens=8192,
-        system=_SYSTEM_CONTENT,
-        messages=[
-            {"role": "user", "content": _build_user_message(portfolio_json, output_schema, "claude_opus_4_8")},
-        ]
-    )
-    result.update(_parse_anthropic_json(opus_response.content[0].text))
+    if not result:
+        raise RuntimeError("All LLM decision requests failed — no trading decisions available")
+
+    if len(result) < len(runners):
+        log.warning(f"Proceeding with {len(result)}/{len(runners)} models: {', '.join(result)}")
 
     return result

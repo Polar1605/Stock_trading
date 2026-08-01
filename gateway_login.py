@@ -85,11 +85,17 @@ def shutdown_gateway():
     global _gateway_proc
     if _gateway_proc and _gateway_proc.poll() is None:
         log.info("Shutting down gateway...")
-        _gateway_proc.terminate()
+        # The gateway runs as a grandchild (cmd -> run.bat -> java.exe -> java.exe),
+        # so terminating just the top-level cmd process leaves java.exe orphaned.
+        # taskkill /T kills the whole process tree rooted at that PID.
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(_gateway_proc.pid)],
+            capture_output=True,
+        )
         try:
             _gateway_proc.wait(timeout=15)
         except subprocess.TimeoutExpired:
-            _gateway_proc.kill()
+            pass
         log.info("Gateway stopped")
     _gateway_proc = None
 
@@ -105,7 +111,7 @@ def login_ibkr():
     if not username or not password:
         raise EnvironmentError("IBKR_USERNAME / IBKR_PASSWORD not set in .env")
 
-    log.info("Launching Chrome to log into IBKR gateway (paper=%s)...", paper)
+    log.info("Launching headless Chrome to log into IBKR gateway (paper=%s)...", paper)
     driver = _build_driver()
     try:
         _do_login(driver, username, password, paper=paper)
@@ -117,6 +123,7 @@ def login_ibkr():
 
 def _build_driver() -> webdriver.Chrome:
     opts = Options()
+    opts.add_argument("--headless=new")
     opts.add_argument("--log-level=3")
     opts.add_argument("--ignore-certificate-errors")
     opts.add_argument("--ignore-ssl-errors=yes")

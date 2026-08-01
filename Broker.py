@@ -2,18 +2,19 @@ import requests
 import urllib3
 import numpy as np
 import pandas as pd
-import sqlite3
 import json
 import sys
+import time
+import logging
 import yfinance as yf
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+log = logging.getLogger(__name__)
 # Show all rows
 pd.set_option('display.max_rows', None)
 
 # Show all columns
 pd.set_option('display.max_columns', None)
-connection = sqlite3.connect("Database.db")
-db = connection.cursor()
 base_url = "https://localhost:5000/v1/api/"
 account_id = "DUO906511"
 watchlist = {
@@ -94,15 +95,80 @@ def get_held_positions(account_id):
         return None
     return positions
 
+## How long to wait for a submitted order to reach a terminal state before giving up.
+## During RTH a marketable limit on a mega-cap fills in seconds; anything slower is an
+## anomaly the caller needs to hear about rather than silently book as a trade.
+FILL_POLL_TIMEOUT  = 20
+FILL_POLL_INTERVAL = 2
+
+## Terminal statuses that mean the order will never fill.
+DEAD_ORDER_STATUSES = {"Cancelled", "ApiCancelled", "Rejected", "Inactive"}
+
+
+def get_order_status(order_id):
+    """Raw order-status payload from IBKR for a single order."""
+    resp = requests.get(
+        f"{base_url}/iserver/account/order/status/{order_id}",
+        verify=False
+    )
+    resp.raise_for_status()
+    return resp.json()
+
+
+def _wait_for_fill(order_id, timeout=FILL_POLL_TIMEOUT):
+    """Poll an order until it fills, dies, or we run out of patience.
+
+    Returns (status, fill_price, filled_qty). fill_price is IBKR's actual average
+    execution price -- never the quote we guessed at when submitting.
+    """
+    deadline    = time.time() + timeout
+    status      = "Pending"
+    filled_qty  = 0
+
+    while time.time() < deadline:
+        try:
+            data = get_order_status(order_id)
+        except Exception as e:
+            log.warning(f"    order {order_id}: status check failed ({e}), retrying")
+            time.sleep(FILL_POLL_INTERVAL)
+            continue
+
+        status     = data.get("order_status") or data.get("status") or "Unknown"
+        filled_qty = float(data.get("cum_fill") or 0)
+
+        if status == "Filled":
+            avg = data.get("average_price") or data.get("avgPrice") or data.get("price")
+            fill_price = float(avg) if avg not in (None, "") else None
+            return "Filled", fill_price, filled_qty
+
+        if status in DEAD_ORDER_STATUSES:
+            return status, None, filled_qty
+
+        time.sleep(FILL_POLL_INTERVAL)
+
+    return status, None, filled_qty
+
+
 ## Buying or Selling stocks
 def place_market_order(account_id, conid, order_type, price, Qty):
-    ## Stops Shorting
-    if get_held_positions(account_id):
-        for positions in get_held_positions(account_id):
-            if positions["conid"] == conid:
-                if positions["quantity"] < Qty:
-                    sys.exit("Qty to sell is greater than quantity possessed")
-    
+    """Submit an order and report what actually happened to it.
+
+    Returns {"status", "order_id", "fill_price", "filled_qty"}. Only a status of
+    "Filled" means shares changed hands -- callers must not record a trade on
+    anything else, or the local ledger drifts away from the real account.
+    """
+    ticker = watchlist_reverse[conid]
+
+    ## Stops Shorting -- last-resort check against the REAL blended account position.
+    ## Per-LLM shadow-position checks happen earlier in orchestrator.py; this is a backstop,
+    ## so a rejection here must not kill the whole multi-LLM session (raise, don't sys.exit).
+    if order_type == "SELL":
+        for position in get_held_positions(account_id) or []:
+            if position["conid"] == conid and position["quantity"] < Qty:
+                raise RuntimeError(
+                    f"Qty to sell ({Qty}) is greater than quantity possessed ({position['quantity']})"
+                )
+
     url = f"{base_url}/iserver/account/{account_id}/orders"
     order = {
         "orders": [
@@ -114,7 +180,7 @@ def place_market_order(account_id, conid, order_type, price, Qty):
                 "price": price,
                 "tif": "DAY",
                 "outsideRTH": False,
-                "isSuppressed": True             
+                "isSuppressed": True
             }
         ]
     }
@@ -123,26 +189,36 @@ def place_market_order(account_id, conid, order_type, price, Qty):
         json=order,
         verify=False
     )
-    print(f"{order_type} {Qty} {watchlist_reverse[conid]} at USD {price}")
-
     data = resp.json()
 
     ## IBKR returns a confirmation prompt (e.g. percentage constraint warnings)
     ## instead of an order confirmation when a precheck triggers. Auto-confirm
-    ## and keep replying until an actual order confirmation comes back.
+    ## and keep replying until an actual order confirmation comes back. These are
+    ## logged, not printed: under pythonw (see start_trading.bat) stdout is discarded,
+    ## and a suppressed risk warning is exactly what we need in the log file.
     while isinstance(data, list) and data and "id" in data[0] and "message" in data[0]:
         reply_id = data[0]["id"]
-        print(f"Order confirmation required: {data[0]['message']} -> auto-confirming")
+        message  = " ".join(" ".join(data[0]["message"]).split())
+        log.warning(f"    IBKR precheck on {order_type} {Qty} {ticker}: {message} -> auto-confirming")
         reply_resp = requests.post(
             f"{base_url}/iserver/reply/{reply_id}",
             json={"confirmed": True},
             verify=False
         )
-        print(reply_resp.text)
         data = reply_resp.json()
 
-    print(data)
-    return data
+    if not (isinstance(data, list) and data and "order_id" in data[0]):
+        log.warning(f"    {order_type} {Qty} {ticker}: broker returned no order id: {data}")
+        return {"status": "Rejected", "order_id": None, "fill_price": None, "filled_qty": 0}
+
+    order_id = data[0]["order_id"]
+    status, fill_price, filled_qty = _wait_for_fill(order_id)
+    return {
+        "status":     status,
+        "order_id":   order_id,
+        "fill_price": fill_price,
+        "filled_qty": filled_qty,
+    }
 
 ## Currently placed orders whcih havent been executed
 def current_orders(account_id):
@@ -179,53 +255,6 @@ def get_OHLCT(conid, period="200d", bar="1d"):
     r.raise_for_status()
     return r.json()["data"]
 
-def update_rsi(conid):
-    avg_gain, avg_loss = db.execute(
-        "SELECT avg_gain, avg_loss FROM indicators WHERE conid = ?",
-        (conid,)
-    ).fetchone()
-
-    ohlc = get_OHLCT(conid, "2d", "1d")
-    daily_change = ohlc[1]["c"] - ohlc[0]["c"]
-
-    gain = max(daily_change, 0)
-    loss = abs(min(daily_change, 0))
-
-    updated_avg_gain = (avg_gain * 13 + gain) / 14
-    updated_avg_loss = (avg_loss * 13 + loss) / 14
-
-    if updated_avg_loss == 0:
-        rsi = 100
-    else:
-        rs = updated_avg_gain / updated_avg_loss
-        rsi = 100 - (100 / (1 + rs))
-
-    db.execute(
-        """
-        UPDATE indicators
-        SET avg_gain = ?, avg_loss = ?, rsi = ?
-        WHERE ID = ?
-        """,
-        (updated_avg_gain, updated_avg_loss, rsi, conid)
-    )
-
-def update_ema(conid):
-    most_recent_price = get_OHLCT(conid, "1d")[0]["c"]
-    k = 2 / (14 + 1)
-    current_ema = db.execute("SELECT ema FROM indicators WHERE conid = ?", (conid,)).fetchone()[0]
-    updated_ema = (most_recent_price * k) + (current_ema * (1 - k))
-    db.execute("UPDATE indicators SET ema = ? WHERE conid = ?", (updated_ema, conid, ))
-    
-def update_atr(conid):
-    OHLCV_values = get_OHLCT(conid, "2d")[0]
-    High_low = abs(OHLCV_values[1]["h"] - OHLCV_values[1]["l"])
-    High_prev_close = abs(OHLCV_values[1]["h"] - OHLCV_values[0]["c"])
-    Low_prev_close = abs(OHLCV_values[1]["l"] - OHLCV_values[0]["c"])
-    TR = max(High_low, High_prev_close, Low_prev_close)
-    ATRystd = db.execute("SELECT atr FROM indicators WHERE conid = ?",(conid, )).fetchone()[0]
-    updated_atr = ((ATRystd * 13) + TR)/14
-    db.execute("UPDATE indicators SET atr = ? WHERE conid = ?",(updated_atr, conid, ))
-
 ## getting the ohlcv for all the stocks on the watchlist
 def get_all_ohlcv_symbols():
         Symbols_dict = {}
@@ -247,11 +276,13 @@ def get_price(ticker: str):
 ##getting the last price of all the stocks on the watchlist from yfinance
 def get_all_current_price():
     all_current_prices = {}
-    for tickers, conids in watchlist.items():        
+    net_liquidation = get_portfolio_value(account_id)["netLiquidation"]
+    for tickers, conids in watchlist.items():
+        price = get_price(tickers)
         all_current_prices[tickers] = {
             "conid" : conids,
-            "raw_current_price" : get_price(tickers),
-            "price_pct_of_net_worth" : get_price(tickers) /get_portfolio_value(account_id)["netLiquidation"]
+            "raw_current_price" : price,
+            "price_pct_of_net_worth" : price / net_liquidation if price is not None else None
         }
     return all_current_prices
 
@@ -345,7 +376,6 @@ def get_all_indicators():
     return Indicators
 def JSON_pass():
     JSON = {
-        "Held_positions": get_held_positions(account_id),
         "Portfolio_value": get_portfolio_value(account_id),
         "risk_parameters": {   
             "max_loss_pct": 0.05,            
