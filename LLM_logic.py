@@ -29,7 +29,7 @@ _SYSTEM_CONTENT = (
     "- Default to HOLD or NOT_BUY when signals are mixed, weak, or insufficient.\n"
     "- A trade requires a clear, multi-indicator confluence — not a single signal.\n"
     "- Risk parameters are hard limits, not guidelines. Never construct a trade that "
-    "violates max_position_pct, stop_loss_pct, take_profit_pct, or max_loss_pct."
+    "violates max_position_pct or max_loss_pct."
 )
 
 
@@ -39,10 +39,10 @@ STEP-BY-STEP INSTRUCTIONS:
 0. PnL EXIT CHECK (run this FIRST, before any indicator analysis)
    For every ticker in `Held_positions`:
    - Calculate: pnl_pct = (current_price - avg_cost) / avg_cost * 100
-   - If pnl_pct >= take_profit_pct → action MUST be SELL, override all indicators
-   - If pnl_pct <= -stop_loss_pct  → action MUST be SELL, override all indicators
-   - If pnl_pct <= -max_loss_pct   → action MUST be SELL, override all indicators
-   These are hard exits. Indicators do NOT matter. Do not HOLD if thresholds are breached.
+   - If pnl_pct <= -max_loss_pct → action MUST be SELL, override all indicators
+   This is a hard exit. Indicators do NOT matter. Do not HOLD if the threshold is breached.
+   There is no take-profit or stop-loss threshold: profitable positions are exited on
+   indicator confluence alone (see steps 3-4), never on a fixed percentage gain.
 
 1. TICKER SCOPE
    - Only produce decisions for tickers listed in `trading_constraints.allowed_tickers`.
@@ -68,7 +68,8 @@ STEP-BY-STEP INSTRUCTIONS:
 
 5. PRICE LEVELS (only for BUY or SELL actions)
    - Derive all prices from indicator values (e.g. support/resistance, ATR-based bands, Bollinger levels).
-   - stop_loss_price and take_profit_price must respect stop_loss_pct and take_profit_pct from risk parameters.
+   - stop_loss_price and take_profit_price are advisory levels derived from indicators
+     (e.g. ATR bands, recent_low / recent_high); no fixed percentage bounds constrain them.
    - Position size implied by avg_cost must not exceed max_position_pct of netLiquidation.
    - Set all price fields to null for HOLD and NOT_BUY.
 

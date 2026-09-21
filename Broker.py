@@ -378,9 +378,7 @@ def JSON_pass():
     JSON = {
         "Portfolio_value": get_portfolio_value(account_id),
         "risk_parameters": {   
-            "max_loss_pct": 0.05,            
-            "stop_loss_pct": 0.03,           
-            "take_profit_pct": 0.1         
+            "max_loss_pct": 0.05
         },
         "trading_constraints": {
             "trade_frequency": "daily",      
